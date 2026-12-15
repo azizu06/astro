@@ -45,19 +45,40 @@ async function check(
 		return BaseComponent.isPrototypeOf(Component);
 	}
 
+	// When the user's include/exclude filter matched, it can break the tie for components
+	// that legitimately render nothing. The trial render still decides everything else.
+	// See https://github.com/withastro/astro/issues/19077
+	const filterMatched = filter != null && componentUrl != null;
+	let returned: unknown;
+	let Tested = Component;
+	if (filterMatched) {
+		// Record what the component returns, so an empty render caused by returning nothing
+		// can be told apart from one caused by output Preact can't render (e.g. a React element).
+		Tested = function (this: unknown, ...args: unknown[]) {
+			returned = Component.apply(this, args);
+			return returned;
+		};
+		Tested.defaultProps = Component.defaultProps;
+		Tested.contextType = Component.contextType;
+	}
+
 	useConsoleFilter();
 
 	try {
-		const { html } = await renderToStaticMarkup.call(this, Component, props, children, undefined);
+		const { html } = await renderToStaticMarkup.call(this, Tested, props, children, undefined);
 		if (typeof html !== 'string') {
 			return false;
 		}
 
 		// There are edge cases (SolidJS) where Preact *might* render a string,
 		// but components would be <undefined></undefined>
-		// It also might render an empty string.
-		return html === '' ? false : !html.includes('<undefined>');
-	} catch {
+		// It also might render an empty string, which is only trusted when the filter matched
+		// and the component really returned nothing.
+		if (html === '') return filterMatched && (returned == null || typeof returned === 'boolean');
+		return !html.includes('<undefined>');
+	} catch (e) {
+		// Surface the component's own error if no other renderer claims it.
+		if (filterMatched) throw e;
 		return false;
 	} finally {
 		finishUsingConsoleFilter();

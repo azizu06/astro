@@ -50,7 +50,13 @@ async function check(
 		return false;
 	}
 
+	// When the user's include/exclude filter matched, it can break the tie for components
+	// that legitimately render nothing. The trial render still decides everything else.
+	// See https://github.com/withastro/astro/issues/19077
+	const filterMatched = filter != null && metadata?.componentUrl != null;
+
 	let isReactComponent = false;
+	let error: unknown;
 	function Tester(...args: Array<any>) {
 		try {
 			const vnode = Component(...args);
@@ -59,13 +65,20 @@ async function check(
 				(vnode['$$typeof'] === reactTypeof || vnode['$$typeof'] === reactTransitionalTypeof)
 			) {
 				isReactComponent = true;
+			} else if (vnode == null && filterMatched) {
+				isReactComponent = true;
 			}
-		} catch {}
+		} catch (e) {
+			error = e;
+		}
 
 		return React.createElement('div');
 	}
 
 	await renderToStaticMarkup.call(this, Tester, props, children);
+
+	// Surface the component's own error if no other renderer claims it.
+	if (!isReactComponent && filterMatched && error) throw error;
 
 	return isReactComponent;
 }
